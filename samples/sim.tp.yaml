@@ -1,0 +1,28 @@
+# What to trace in SimDemo. Names are resolved against the dll when the spec is applied:
+# nothing here is compiled against SimDemo.
+
+assembly: SimDemo
+
+context:                      # static paths added as columns to every record
+  time: SimClock.Now
+  step: SimClock.Step
+
+traces:
+  position:                   # every store to Body._x
+    field: Body._x
+    capture:
+      body: Name              # implicit "this": the Body whose field was written
+
+  momentum:                   # auto-property: its backing field is traced
+    field: Tracker.Momentum
+
+  contact:                    # every call, with parts of the argument
+    method: Tracker.OnContact
+    capture: [contact.Count, contact.Impulse, contact.Material, contact.Note]
+
+  deviation:                  # parameter and return value
+    method: Tracker.Observe
+    at: exit
+    capture:
+      x: x
+      deviation: return

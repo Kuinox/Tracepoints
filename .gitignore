@@ -1,0 +1,17 @@
+bin/
+obj/
+build/
+.tools/
+tp-out/
+.flannas/
+.artifacts/
+.cache/
+.dotnet/
+.local/
+.nuget/
+.venv/
+*.nupkg
+*.user
+.vs/
+.idea/
+__pycache__/

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The weaver as a library: TraceSpec (built in code or from YAML) -> Weaver.Check / Weaver.Weave. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Tracepoints</RootNamespace>
+    <ProbeRuntimeDir>$(MSBuildProjectDirectory)/obj/tp-runtime/$(Configuration)/</ProbeRuntimeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
+    <PackageReference Include="YamlDotNet" Version="16.3.0" />
+  </ItemGroup>
+
+  <!-- The probe runtime is not referenced: it is published (with Plank and its dependencies) into tp-runtime/,
+       copied next to this assembly and into everything that references it, and from there into woven apps. -->
+  <ItemGroup>
+    <ProjectReference Include="../Tracepoints.Runtime/Tracepoints.Runtime.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+  <Target Name="PublishProbeRuntime" BeforeTargets="AssignTargetPaths">
+    <MSBuild Projects="../Tracepoints.Runtime/Tracepoints.Runtime.csproj" Targets="Publish"
+             Properties="Configuration=$(Configuration);PublishDir=$(ProbeRuntimeDir)" />
+    <ItemGroup>
+      <_ProbeRuntimeFile Include="$(ProbeRuntimeDir)**/*" Exclude="$(ProbeRuntimeDir)**/*.pdb" />
+      <None Include="@(_ProbeRuntimeFile)" CopyToOutputDirectory="PreserveNewest"
+            Link="tp-runtime/%(_ProbeRuntimeFile.RecursiveDir)%(_ProbeRuntimeFile.Filename)%(_ProbeRuntimeFile.Extension)" />
+    </ItemGroup>
+  </Target>
+</Project>
