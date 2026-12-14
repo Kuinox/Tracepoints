@@ -7,12 +7,13 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 if [ -x "$ROOT/.tools/dotnet/dotnet" ]; then export PATH="$ROOT/.tools/dotnet:$PATH" DOTNET_ROOT="$ROOT/.tools/dotnet"; fi
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
-PY=${PY:-$ROOT/.tools/venv/bin/python}   # needs pyarrow
+PY=${PY:-python3}   # needs pyarrow
+unset TP_SINK
 B="$ROOT/build/e2e"; rm -rf "$B"; mkdir -p "$B"
 STEPS=${STEPS:-50000}
 fail=0
 
-build() { dotnet build "$1" -c Release -o "$2" 2>&1 | grep -E " error " && exit 1 || true; }
+build() { dotnet build "$1" -c Release -o "$2" --verbosity quiet; }
 build src/Tracepoints.Cli "$B/tool"
 build samples/SimDemo "$B/app"
 build samples/ApiUsage "$B/api"
@@ -81,5 +82,10 @@ $TP check --spec "$B/bad.yaml" "$B/app" > "$B/bad.txt" && { echo "  FAIL  bad sp
 grep -q "fields: _x, _velocity" "$B/bad.txt" && echo "  pass  unknown field lists the fields" || { echo "  FAIL  unknown field"; cat "$B/bad.txt"; fail=1; }
 grep -q "members: Count, Impulse, Material, Note" "$B/bad.txt" && echo "  pass  unknown member lists the members" || { echo "  FAIL  unknown member"; fail=1; }
 grep -q "take the field's address" "$B/bad.txt" && echo "  pass  by-address writes reported" || { echo "  FAIL  ldflda warning"; fail=1; }
+
+echo "== packed CLI, JSON and OTLP"
+dotnet pack src/Tracepoints.Cli -c Release -o "$B/packages" --verbosity quiet
+dotnet tool install --tool-path "$B/tools" --source "$B/packages" Tracepoints.Cli --prerelease
+"$PY" -I tests/check_events.py "$B"
 
 [ $fail == 0 ] && echo "ALL PASSED" || { echo "FAILURES"; exit 1; }

@@ -29,6 +29,8 @@ public static class Probe
     [ThreadStatic] private static TpBuffer? t_buffer;
     private static long s_seq;
     private static ParquetSink? s_sink;
+    private static EventSink? s_events;
+    private static bool s_initialized;
     private static readonly object s_gate = new();
     private static readonly List<TpBuffer> s_buffers = new();
     private static volatile bool s_closed;
@@ -38,17 +40,18 @@ public static class Probe
     {
         lock (s_gate)
         {
-            if (s_sink != null || s_closed) return;
-            try
+            if (s_initialized || s_closed) return;
+            s_initialized = true;
+            var sinks = (Environment.GetEnvironmentVariable("TP_SINK") ?? "parquet")
+                .Split(',', StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (sinks.Remove("parquet"))
             {
-                s_sink = new ParquetSink(schemaJson);
+                try { s_sink = new ParquetSink(schemaJson); }
+                catch (Exception e) { Console.Error.WriteLine($"[tracepoints] parquet disabled: {e.Message}"); }
             }
-            catch (Exception e)
-            {
-                Console.Error.WriteLine($"[tracepoints] disabled: {e.Message}");
-                s_closed = true;
-                return;
-            }
+            bool console = sinks.Remove("console"), otel = sinks.Remove("otel");
+            if (sinks.Count != 0) Console.Error.WriteLine("[tracepoints] unknown TP_SINK entry; expected parquet, console or otel");
+            if (console || otel) s_events = new EventSink(schemaJson, console, otel);
             AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
         }
     }
@@ -60,6 +63,7 @@ public static class Probe
         {
             if (s_closed) return;
             s_closed = true;
+            s_events?.Complete();
             if (s_sink == null) return;
             foreach (var b in s_buffers)
             {
@@ -90,6 +94,7 @@ public static class Probe
 
     public static void End(TpBuffer b)
     {
+        if (!s_closed) s_events?.Offer(b.Data.AsSpan(b.Committed, b.Pos - b.Committed));
         b.Committed = b.Pos;
         if (b.Pos >= FlushThreshold) Flush(b);
     }
@@ -161,7 +166,7 @@ public static class Probe
     private static TpBuffer CreateBuffer()
     {
         var b = new TpBuffer(new byte[ChunkSize]);
-        lock (s_gate) s_buffers.Add(b);
+        if (s_sink != null) lock (s_gate) s_buffers.Add(b);
         t_buffer = b;
         return b;
     }

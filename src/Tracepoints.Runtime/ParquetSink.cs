@@ -58,7 +58,11 @@ internal sealed class ParquetSink
                 var c => throw new InvalidOperationException($"TP_COMPRESSION={c}: expected none, snappy or zstd"),
             },
         };
-        _encoders = Enumerable.Range(0, Math.Max(1, int.Parse(Env("TP_WORKERS", "1")))).Select(i => new Encoder(i)).ToArray();
+        if (settings.RowGroupRows < 1 || settings.PartRows < 1)
+            throw new InvalidOperationException("TP_ROWGROUP_ROWS and TP_PART_ROWS must be positive");
+        int workers = int.Parse(Env("TP_WORKERS", "1"));
+        if (workers is < 1 or > 64) throw new InvalidOperationException("TP_WORKERS must be between 1 and 64");
+        _encoders = Enumerable.Range(0, workers).Select(i => new Encoder(i)).ToArray();
 
         var byName = new Dictionary<string, Table>();
         foreach (var t in root.GetProperty("traces").EnumerateArray())
@@ -424,7 +428,7 @@ internal sealed class ParquetSink
             pos += 16;
             if (Math.Abs(v) >= Limit)
             {
-                if (!_reported) Console.Error.WriteLine($"[tracepoints] column '{name}': {v} does not fit decimal({Precision},{Scale}), written as null");
+                if (!_reported) Console.Error.WriteLine($"[tracepoints] column '{Definition.Name}': {v} does not fit decimal({Precision},{Scale}), written as null");
                 _reported = true;
                 Front[row] = null;
                 return;

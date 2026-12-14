@@ -1,0 +1,5 @@
+assembly: SimDemo
+traces:
+  position:
+    field: Body._x
+    capture: { body: Name }

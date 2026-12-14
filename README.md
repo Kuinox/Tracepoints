@@ -1,226 +1,78 @@
-# tp: trace values out of a .NET program by rewriting its IL
+# Tracepoints
 
-You describe *what* to observe: "every store to this field", "every call of this method, with
-these parts of its arguments". `tp` copies the built program and rewrites the IL of only those
-places, adding a small probe. Everything else is untouched and keeps its full JIT optimizations.
-The traced program writes what the probes capture straight to Parquet (with
-[Plank](https://github.com/Kuinox/Plank)): one dataset per trace, nothing to decode afterwards.
+**See every change to a private field in a .NET app, without editing its source.**
 
-A spec is plain data (names as strings). Nothing is compiled against the target: names are
-resolved when the spec is applied to a given dll. So the same tooling works on any build, and
-choosing which spec goes with which build is left to the caller.
+Tell `tp` which field or method you care about. It adds probes to a **copy** of the compiled app and runs it. Watch a few events in your terminal, save a whole run as Parquet, or send structured logs to OpenTelemetry.
 
-## How the user says what to trace
+Preview · .NET 10 · [Reference](docs/reference.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
-A spec lists **traces**. Each trace has a name, a **target**, and **captures**.
+## Try it with the included simulation
 
-| Target | Fires | Captures can start from |
-|---|---|---|
-| `field: Type.field` | after every store to the field (`stfld` / `stsfld`), in every method of the rewritten assemblies | `value` (the new value, always captured), `this` (the object whose field was written), parameters of the writing method, statics |
-| `field: Type.AutoProperty` | the same, on the compiler-generated backing field | same |
-| `method: Type.Method` (`at: enter`, the default) | on entry, before the first instruction | parameters, `this`, statics |
-| `method: Type.Method` with `at: exit` | before every `ret` | `return`, parameters, `this`, statics |
-
-- **Context** entries are static paths (a clock, a step counter...) added to every record.
-- **Captures** are paths: `a.b.c`, where each step is a field, a property, or a parameterless
-  method `M()`.
-  - A bare name that isn't a parameter is a member of `this`: `Name` == `this.Name`.
-  - Private members work.
-  - A null anywhere along the path records null; it never throws into the program.
-- **Overloads** are picked with a signature: `Tracker.OnContact(Contact)`. Namespaces are
-  optional when a type name is unique.
-
-### As YAML
-
-```yaml
-assembly: SimDemo                # assemblies to rewrite (or a list)
-
-context:
-  time: SimClock.Now
-  step: SimClock.Step
-
-traces:
-  position:                      # every store to Body._x
-    field: Body._x
-    capture: { body: Name }      # this.Name, "this" being the Body that changed
-  contact:                       # every call, parts of the argument
-    method: Tracker.OnContact
-    capture: [contact.Count, contact.Impulse, contact.Material, contact.Note]
-  deviation:                     # argument + return value
-    method: Tracker.Observe
-    at: exit
-    capture: { x: x, deviation: return }
-```
-
-### In code (`Tracepoints.Weaving` library)
-
-```csharp
-var spec = new TraceSpec("SimDemo")
-    .WithContext("step", "SimClock.Step")
-    .OnFieldWrite("position", "Body._x", ("body", "Name"))
-    .OnEnter("contact", "Tracker.OnContact", ("count", "contact.Count"), ("material", "contact.Material"))
-    .OnExit("deviation", "Tracker.Observe", ("x", "x"), ("deviation", "return"));
-
-BindResult check = Weaver.Check(spec, appDir);          // resolve only: errors, warnings, number of sites
-WeaveResult result = Weaver.Weave(spec, appDir, outDir); // writes nothing if the spec does not bind
-// then run outDir's program: it writes $TP_OUT/run-<utc>-<pid>/<trace>/part-*.parquet
-```
-
-### CLI
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10). From the repository root, build and install into a local folder (no global install):
 
 ```sh
-tp find   <app-dir> Body                      # list fields / methods, with how many places write each field
-tp check  --spec sim.tp.yaml <app-dir>        # resolve, write nothing
-tp weave  --spec sim.tp.yaml --app <app-dir> --out <traced-dir>
-TP_OUT=runs/1 dotnet <traced-dir>/SimDemo.dll
-# -> runs/1/run-<utc>-<pid>/position/part-00000.parquet, .../contact/..., ...
-tp il     <traced-dir>/SimDemo.dll Body.Advance   # see what the weaver did
+dotnet pack src/Tracepoints.Cli -c Release -o build/packages
+dotnet tool install --tool-path build/tools --source build/packages Tracepoints.Cli --prerelease
+dotnet build samples/SimDemo -c Release -o build/demo
+./build/tools/tp run --spec samples/position.yaml build/demo/SimDemo.dll -- 3
 ```
 
-`check` explains what's wrong:
-- an unknown field lists the type's fields;
-- an unknown member in a path lists the members of the type at that point;
-- an ambiguous overload lists the overloads.
+The simulation moves two bodies. It prints totals, but not individual positions. [This file](samples/position.yaml) asks for the new value of `_x` and the name of the body that moved:
 
-## How the weaving works
-
-`Weaver.Weave` loads the app folder with Mono.Cecil, then:
-
-1. **Binds** each trace (`Binder`). It finds the field or method, then the *sites*:
-   - for a field: every `stfld` / `stsfld` of it in every method of the rewritten assemblies,
-     including constructors, lambdas and async state machines;
-   - for a method: its entry, or each of its `ret` instructions.
-
-   Places that take the field's address (`ldflda`: `ref`, `Interlocked`, `_struct.Member = x`)
-   are counted and reported, because those writes cannot be seen as stores to the field.
-2. **Compiles each capture path** (`ExprCompiler`) into typed steps (`ldfld`, getter call,
-   static load). It resolves generic instantiations, inserts a null check before
-   dereferencing a reference, and picks how to store the result:
-   - numbers, bool, char, decimal, DateTime, TimeSpan and string are stored in binary;
-   - enums are written with their names;
-   - anything else is stored as `ToString()`.
-3. **Rewrites the IL at each site** (`Weaver`).
-
-   A field store keeps its original instruction object, so jumps and try/catch ranges that
-   point at it stay valid:
-
-   ```
-   original                          woven
-   ...                               ...
-   call   Math::Clamp                call   Math::Clamp
-   stfld  Body::_x                   stloc  V_val          // was the stfld instruction
-                                     stloc  V_obj
-                                     ldloc  V_obj
-                                     ldloc  V_val
-                                     stfld  Body::_x       // the real store, unchanged semantics
-                                     ldloc  V_obj ; callvirt Body::get_Name ; stloc V_name
-                                     call   SimClock::get_Now ; stloc V_time
-                                     ldsfld SimClock::Step ; stloc V_step
-                                     ldc.i4 <point id> ; call Probe::Begin
-                                     ldloc V_val  ; call Probe::WriteR8
-                                     ldloc V_name ; call Probe::WriteString
-                                     ldloc V_time ; call Probe::WriteDateTime
-                                     ldloc V_step ; call Probe::WriteI8
-                                     call   Probe::End
-   ```
-
-   - **Entry probes** are inserted before the first instruction. **Exit probes** go before each
-     `ret`, with the return value parked in a local. Jumps and try/catch ranges that pointed at
-     the old instruction are moved to the new code.
-   - Every captured value is computed into locals **before** `Probe.Begin`. User code (getters,
-     `ToString`) never runs while a record is open, so probes are safe even if that code is
-     itself traced.
-   - Each probe works directly on the values on the evaluation stack: no `try` block is inserted
-     (one couldn't start at an arbitrary stack depth anyway), and nothing is boxed except values
-     that go through `ToString()`.
-4. **Fixes up the module:**
-   - adds `[IgnoresAccessChecksTo]`, so probes can read private members (CoreCLR honours it);
-   - adds a module initializer that calls `Probe.Init(schema)`, which embeds the description of
-     every point in the dll;
-   - clears the ReadyToRun flag, since the precompiled code no longer matches the IL;
-   - copies the probe runtime (`Tracepoints.Runtime.dll`, Plank and its compression libraries) next to
-     the app and merges their entries into `*.deps.json`. If the app already ships one of these
-     packages, its own copy is kept.
-
-**Optimization is preserved.** The rewritten methods are ordinary IL that the JIT compiles fully
-optimized. A captured value is used by the probe, so the optimizer has to keep it. When the JIT
-inlines a rewritten method, the probe is inlined with it. Nothing is deoptimized anywhere.
-
-## Output: Parquet, written by the traced program
-
-```
-probe (hot path)        append [point id][seq][thread][values...] to a per-thread 1 MB buffer
-  |  full buffer
-  v
-decode thread           turn records into column batches, one table per trace
-  |  full batch (double-buffered)
-  v
-encoder thread(s)       Plank: encode + compress a row group, write it
-  v
-$TP_OUT/run-<utc>-<pid>/<trace>/part-00000.parquet     (TP_OUT defaults to ./tp-out)
+```yaml
+assembly: SimDemo
+traces:
+  position:
+    field: Body._x
+    capture: { body: Name }
 ```
 
-Each trace becomes one table:
-- `seq` is the global order of records across all traces and threads;
-- `thread` is the managed thread id;
-- then one column per capture, every capture nullable.
+Three moves produce these three events on stderr. The program's own stdout is unchanged.
 
-| Captured .NET type | Parquet column |
-|---|---|
-| `int`, `short`, `byte`, ... | `int32` |
-| `long`, `uint` | `int64` |
-| `ulong` | `uint64` |
-| `float`, `double` | `double` |
-| `bool` | `boolean` |
-| `decimal` | `decimal(29, 10)`: rounded to 10 decimals; a value with more than 19 integer digits becomes null, with a warning |
-| `DateTime` | `timestamp[ns, UTC]` (`Unspecified` is read as UTC, `Local` is converted) |
-| `TimeSpan` | `int64` ticks |
-| `string`, `char`, enums (by name), anything else (`ToString()`) | `string` |
+```jsonl
+{"trace":"position","seq":1,"thread":1,"captures":{"value":0.08405323295577116,"body":"alpha"}}
+{"trace":"position","seq":2,"thread":1,"captures":{"value":-0.17954635081325954,"body":"beta"}}
+{"trace":"position","seq":3,"thread":1,"captures":{"value":-0.10318762231766598,"body":"alpha"}}
+```
 
-Each file also carries, in its key/value metadata, the trace description (target, capture paths,
-.NET types) and the woven sites. The run folder holds `tracepoints.schema.json`.
+`--` separates tool options from application arguments. `run` uses a temporary copy and removes it after the program exits. Use a dedicated build directory, not your whole project folder.
 
-Settings, read from environment variables by the traced program:
+## Same spec, different destination
 
-| Variable | Default | |
-|---|---|---|
-| `TP_OUT` | `./tp-out` | output root |
-| `TP_COMPRESSION` | `zstd` | `none`, `snappy` or `zstd` |
-| `TP_ROWGROUP_ROWS` | 262144 | rows per row group (memory: 2 batches per trace) |
-| `TP_PART_ROWS` | 16777216 | rows per file; a crash only loses the file being written |
-| `TP_WORKERS` | 1 | encoder threads; traces are spread over them |
+**Analyze a run offline.** Set `TP_SINK=parquet` to write typed columns using [Plank](https://github.com/Kuinox/Plank). No collector required. Examples below use a POSIX shell.
 
-**Tracing never breaks the program:**
-- the hot path doesn't allocate;
-- decoding doesn't allocate per value (strings stay UTF-8), so tracing adds no GC pauses to
-  the program;
-- queues are bounded, so if encoding falls behind, the program slows down rather than using
-  more memory;
-- a write error disables only the affected trace;
-- files are closed at process exit; a trace that never fired still gets an empty file with its
-  schema.
+```sh
+TP_SINK=parquet ./build/tools/tp run --spec samples/position.yaml build/demo/SimDemo.dll -- 50000
+```
 
-## Layout
+Query the files in [DuckDB](https://duckdb.org/) (the glob includes every matching run):
 
-| Path | What |
-|---|---|
-| `src/Tracepoints.Weaving` | Library: `TraceSpec`, `Binder`, `ExprCompiler`, `Weaver`; ships the runtime bundle in `tp-runtime/` |
-| `src/Tracepoints.Runtime` | Probe runtime + Parquet sink (net10.0, uses Plank), shipped next to the woven app |
-| `src/Tracepoints.Cli` | `tp` command |
-| `samples/SimDemo` | Small simulation used by the tests |
-| `samples/sim.tp.yaml` | Example spec |
-| `samples/ApiUsage` | Library usage |
-| `tests/e2e.sh`, `tests/check_parquet.py` | Builds, weaves, runs; checks the Parquet with pyarrow (independent of Plank) against the program's own totals; edge and error cases |
-| `tests/bench.sh` | Overhead measurements |
+```sql
+SELECT filename, body, count(*) AS moves, min(value), max(value)
+FROM read_parquet('tp-out/run-*/position/*.parquet', filename = true)
+GROUP BY filename, body;
+```
 
-## Limits
+**See the same changes in your logging system.** If your collector accepts OTLP/HTTP JSON on port 4318, run:
 
-- Only real stores to a field are seen. Writes through an address (`ref`, `Interlocked`,
-  `Unsafe`) and through reflection are not; `check` reports the first kind.
-- No capture of locals yet (possible with the PDB), no conditions or sampling.
-- Paths can't step through members of a generic type parameter `T`. A captured `T` is recorded
-  as text.
-- The target must run on .NET 10 (Plank requires it). The woven copy loses its ReadyToRun code
-  (slightly slower startup; same speed once the JIT has warmed up).
-- If the process is killed (not a normal exit), the Parquet file being written has no footer and
-  is lost. Earlier parts are complete; `TP_PART_ROWS` sets how much can be lost.
+```sh
+TP_SINK=otel OTEL_SERVICE_NAME=sim-demo OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+  ./build/tools/tp run --spec samples/position.yaml build/demo/SimDemo.dll -- 3
+```
+
+Look for service `sim-demo`, log body `position`, and attributes `body` and `value`. This sends **logs**, not spans. Existing W3C activity IDs are attached when available. Use `TP_SINK=parquet,otel` to keep local data too. Console and OTLP are best effort; use Parquet for high-volume captures. [Delivery and configuration](docs/reference.md#event-outputs)
+
+## Use it on your own build
+
+Start with a framework-dependent .NET 10 app in a folder containing its DLL, dependencies and runtime configuration. Replace `SimDemo`, `Body._x` and `Name` in the YAML with names from your build. Use `find` to discover names and `check` to validate before running.
+
+```sh
+./build/tools/tp find build/demo Body
+./build/tools/tp check --spec samples/position.yaml build/demo
+./build/tools/tp weave --spec samples/sim.tp.yaml --app build/demo --out build/traced
+dotnet build/traced/SimDemo.dll 1000
+```
+
+`weave` keeps a reusable copy and defaults to Parquet. Choose a fresh output directory outside the input. [The larger spec](samples/sim.tp.yaml) also records method arguments, return values and a simulation clock. Prefer C#? See the [library example](samples/ApiUsage/Program.cs).
+
+**Before you trace:** use only trusted apps and specs. Capture paths can execute getters or methods and expose private data. Probes change timing. Direct field stores are visible; writes through references or reflection are not. Method exits mean IL returns, not exceptions or eventual async completion. NativeAOT and single-file executables are not supported. [How it works and limitations](docs/reference.md)

@@ -5,9 +5,18 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>tp</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>tp</ToolCommandName>
+    <PackageId>Tracepoints.Cli</PackageId>
+    <Version>0.1.0-preview.1</Version>
+    <Authors>Kuinox</Authors>
+    <Description>Capture .NET field writes and method calls as Parquet, JSON or OpenTelemetry logs without editing application source.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <RootNamespace>Tracepoints</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../Tracepoints.Weaving/Tracepoints.Weaving.csproj" />
   </ItemGroup>
 </Project>

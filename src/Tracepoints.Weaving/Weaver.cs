@@ -93,6 +93,7 @@ public static class Weaver
     /// <summary>Resolves the spec against the app without writing anything.</summary>
     public static BindResult Check(TraceSpec spec, string appDir)
     {
+        RuntimeBundle.CheckTargetFramework(appDir);
         using var ws = Workspace.Open(appDir, spec.Assemblies, readSymbols: false);
         return Binder.Bind(spec, ws);
     }
@@ -102,8 +103,17 @@ public static class Weaver
         log ??= TextWriter.Null;
         appDir = Path.GetFullPath(appDir);
         outDir = Path.GetFullPath(outDir);
-        if (string.Equals(appDir.TrimEnd('/', '\\'), outDir.TrimEnd('/', '\\'), StringComparison.Ordinal))
-            throw new SpecException("the output folder must differ from the app folder");
+        static bool ContainsPath(string parent, string child)
+        {
+            var rel = Path.GetRelativePath(parent, child);
+            return !Path.IsPathRooted(rel) && rel != ".." && !rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
+        if (ContainsPath(appDir, outDir) || ContainsPath(outDir, appDir))
+            throw new SpecException("the app and output folders must be separate, not nested");
+        if (Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any())
+            throw new SpecException($"output folder is not empty: {outDir}; choose a fresh folder");
+        if (File.Exists(Path.Combine(appDir, SchemaFile)))
+            throw new SpecException("this app appears to be woven already; use the original build");
 
         RuntimeBundle.CheckTargetFramework(appDir);
         using var ws = Workspace.Open(appDir, spec.Assemblies);
@@ -439,10 +449,14 @@ public static class Weaver
     private static void CopyDir(string from, string to)
     {
         Directory.CreateDirectory(to);
-        foreach (var dir in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
-        foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
-            File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)), overwrite: true);
+        foreach (var path in Directory.EnumerateFileSystemEntries(from))
+        {
+            var attrs = File.GetAttributes(path);
+            if (attrs.HasFlag(FileAttributes.ReparsePoint)) throw new SpecException($"unsupported link in app folder: {path}");
+            var dest = Path.Combine(to, Path.GetFileName(path));
+            if (attrs.HasFlag(FileAttributes.Directory)) CopyDir(path, dest);
+            else File.Copy(path, dest);
+        }
     }
 
     /// <summary>

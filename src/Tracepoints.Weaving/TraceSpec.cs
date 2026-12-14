@@ -69,10 +69,16 @@ public sealed class TraceSpec
     public void Validate()
     {
         if (Assemblies.Count == 0) throw new SpecException("no assembly to rewrite");
-        var names = new HashSet<string>();
+        if (Traces.Count == 0) throw new SpecException("no traces: specify a field or method under traces");
+        foreach (var c in Context.Concat(Traces.SelectMany(t => t.Captures)))
+        {
+            if (string.IsNullOrWhiteSpace(c.Name) || c.Name is "seq" or "thread" || c.Name.StartsWith("tp.", StringComparison.Ordinal))
+                throw new SpecException($"invalid capture name '{c.Name}': use a nonempty name other than seq, thread or tp.*");
+        }
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var n in Traces.Select(t => (Name: t.Name, Source: t.Source)).Concat(Context.Select(c => (Name: c.Name, Source: (string?)"context"))))
         {
-            if (string.IsNullOrWhiteSpace(n.Name) || n.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            if (string.IsNullOrWhiteSpace(n.Name) || n.Name is "." or ".." || n.Name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || n.Name.Contains('\\'))
                 throw new SpecException($"{n.Source}: '{n.Name}' is not a valid name");
             if (!names.Add(n.Name)) throw new SpecException($"{n.Source}: duplicate name '{n.Name}'");
         }
