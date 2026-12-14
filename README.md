@@ -66,9 +66,11 @@ For three steps, you get one entry, four writes (initial zero plus three updates
 
 **Local names need matching portable debug symbols** (a `.pdb` alongside the DLL or embedded). Release builds work when the compiler keeps the local. `tp find` lists names and `tp check` verifies direct stores. If a local disappeared, try a Debug build. Arguments and returns don't require symbols.
 
-## Same spec, different destination
+## Output sinks
 
-**Analyze a run offline.** Set `TP_SINK=parquet` to write typed columns using [Plank](https://github.com/Kuinox/Plank). No collector required. Examples below use a POSIX shell.
+`TP_SINK` accepts one or more comma-separated sinks: `console` (JSON on stderr), `parquet`, and `otel` (OpenTelemetry logs).
+
+**Parquet** writes typed columns using [Plank](https://github.com/Kuinox/Plank). Examples below use a POSIX shell.
 
 ```sh
 TP_SINK=parquet ./build/tools/tp run --spec samples/position.yaml build/demo/SimDemo.dll -- 50000
@@ -82,7 +84,7 @@ FROM read_parquet('tp-out/run-*/position/*.parquet', filename = true)
 GROUP BY filename, body;
 ```
 
-**See the same changes in your logging system.** If your collector accepts OTLP/HTTP JSON on port 4318, run:
+**OpenTelemetry** sends logs to an OTLP/HTTP JSON collector:
 
 ```sh
 TP_SINK=otel OTEL_SERVICE_NAME=sim-demo OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
