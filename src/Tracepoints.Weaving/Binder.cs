@@ -77,7 +77,7 @@ public static class Binder
                 var point = new BoundPoint { Trace = trace, Site = site, SiteText = site.Describe() };
                 try
                 {
-                    if (site.Kind == SiteKind.FieldWrite && !trace.Captures.Any(c => c.Name == "value"))
+                    if (site.Kind is SiteKind.FieldWrite or SiteKind.LocalWrite && !trace.Captures.Any(c => c.Name == "value"))
                         point.Captures.Add(new BoundCapture { Name = "value", Plan = ExprCompiler.Compile("value", site, ws) });
                     foreach (var (name, path) in trace.Captures)
                         point.Captures.Add(new BoundCapture { Name = name, Plan = ExprCompiler.Compile(path, site, ws) });
@@ -86,7 +86,6 @@ public static class Binder
                         if (point.Captures.Any(c => c.Name == name)) throw new ExprException($"capture '{name}' clashes with a context value");
                         point.Captures.Add(new BoundCapture { Name = name, Plan = plan, IsContext = true });
                     }
-                    if (point.Captures.Count == 0) throw new ExprException("nothing to capture");
                     result.Points.Add(point);
                 }
                 catch (ExprException e) { Fail(report, $"{point.SiteText}: {e.Message}"); }
@@ -219,6 +218,7 @@ public static class Binder
         if (!method.HasBody) throw new SpecException($"{Signature(method)} has no body (abstract, extern or interface): target an implementation");
         if (!ws.Types.IsTarget(method.Module)) throw new SpecException($"{type.FullName} is in {method.Module.Assembly.Name.Name}, which is not listed in assembly:");
 
+        if (rule.Kind == TraceKind.LocalWrite) return LocalWrites.Bind(method, rule.Local!);
         return new List<Site>
         {
             new()

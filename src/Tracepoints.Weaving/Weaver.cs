@@ -94,7 +94,7 @@ public static class Weaver
     public static BindResult Check(TraceSpec spec, string appDir)
     {
         RuntimeBundle.CheckTargetFramework(appDir);
-        using var ws = Workspace.Open(appDir, spec.Assemblies, readSymbols: false);
+        using var ws = Workspace.Open(appDir, spec.Assemblies, readSymbols: spec.Traces.Any(t => t.Kind == TraceKind.LocalWrite));
         return Binder.Bind(spec, ws);
     }
 
@@ -165,6 +165,17 @@ public static class Weaver
             switch (site.Kind)
             {
                 case SiteKind.FieldWrite: WeaveFieldWrite(method, site, list, r, pool); break;
+                case SiteKind.LocalWrite:
+                {
+                    // Insert only on the store's fallthrough edge, not branches to its successor.
+                    var anchor = site.Instr!;
+                    var roots = new Roots { Value = (VariableDefinition)anchor.Operand };
+                    var il = new IL(method);
+                    foreach (var p in list) EmitPoint(il, p, roots, r, pool);
+                    var processor = body.GetILProcessor();
+                    foreach (var instruction in il.Code) { processor.InsertAfter(anchor, instruction); anchor = instruction; }
+                    break;
+                }
                 case SiteKind.Enter:
                 {
                     var il = new IL(method);

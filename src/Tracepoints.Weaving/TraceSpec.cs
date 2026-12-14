@@ -12,6 +12,7 @@ public enum TraceKind
     MethodEnter,
     /// <summary>Every return of a method.</summary>
     MethodExit,
+    LocalWrite,
 }
 
 /// <summary>A named capture: column name + path, e.g. ("name", "body.Name").</summary>
@@ -27,6 +28,7 @@ public sealed class Trace
     public required TraceKind Kind { get; init; }
     /// <summary>"Type.field", "Type.Method" or "Type.Method(ParamType, ...)". Namespace optional when unambiguous.</summary>
     public required string Target { get; init; }
+    public string? Local { get; init; }
     public List<Capture> Captures { get; init; } = new();
     /// <summary>Where it was declared (file:line), for error messages.</summary>
     public string? Source { get; init; }
@@ -34,6 +36,7 @@ public sealed class Trace
     public string Describe() => Kind switch
     {
         TraceKind.FieldWrite => $"write {Target}",
+        TraceKind.LocalWrite => $"write {Target} local {Local}",
         TraceKind.MethodEnter => $"enter {Target}",
         _ => $"exit {Target}",
     };
@@ -59,9 +62,11 @@ public sealed class TraceSpec
     public TraceSpec OnEnter(string name, string method, params Capture[] captures) => Add(name, TraceKind.MethodEnter, method, captures);
     public TraceSpec OnExit(string name, string method, params Capture[] captures) => Add(name, TraceKind.MethodExit, method, captures);
 
-    private TraceSpec Add(string name, TraceKind kind, string target, Capture[] captures)
+    public TraceSpec OnLocalWrite(string name, string method, string local, params Capture[] captures) => Add(name, TraceKind.LocalWrite, method, captures, local);
+
+    private TraceSpec Add(string name, TraceKind kind, string target, Capture[] captures, string? local = null)
     {
-        Traces.Add(new Trace { Name = name, Kind = kind, Target = target, Captures = captures.ToList() });
+        Traces.Add(new Trace { Name = name, Kind = kind, Target = target, Local = local, Captures = captures.ToList() });
         return this;
     }
 
@@ -84,6 +89,8 @@ public sealed class TraceSpec
         }
         foreach (var t in Traces)
         {
+            if (t.Kind == TraceKind.LocalWrite ? string.IsNullOrWhiteSpace(t.Local) : t.Local != null)
+                throw new SpecException($"{t.Name}: local writes require a method and a nonempty local name");
             var dup = t.Captures.GroupBy(c => c.Name).FirstOrDefault(g => g.Count() > 1);
             if (dup != null) throw new SpecException($"{t.Source ?? t.Name}: capture '{dup.Key}' used twice");
         }
@@ -149,7 +156,7 @@ public sealed class TraceSpec
     private static Trace ParseTrace(string name, YamlNode node, string source)
     {
         if (node is not YamlMappingNode map) throw Err(source, node, $"{name}: expected a mapping with field: or method:");
-        string? field = null, method = null, at = null;
+        string? field = null, method = null, at = null, local = null;
         YamlNode? capture = null;
         foreach (var (k, v) in map.Children)
         {
@@ -158,11 +165,13 @@ public sealed class TraceSpec
                 case "field": field = Scalar(v, source); break;
                 case "method": method = Scalar(v, source); break;
                 case "at": at = Scalar(v, source); break;
+                case "local": local = Scalar(v, source); break;
                 case "capture": capture = v; break;
-                default: throw Err(source, k, $"unknown key '{Scalar(k, source)}' (expected field, method, at, capture)");
+                default: throw Err(source, k, $"unknown key '{Scalar(k, source)}' (expected field, method, local, at, capture)");
             }
         }
         if ((field == null) == (method == null)) throw Err(source, node, $"{name}: needs exactly one of field: or method:");
+        if (local != null && (method == null || at != null)) throw Err(source, node, $"{name}: local: requires method: without at:");
         if (field != null && at != null) throw Err(source, node, $"{name}: at: only applies to method:");
         if (at is not (null or "enter" or "exit")) throw Err(source, node, $"{name}: at: must be enter or exit");
 
@@ -182,7 +191,8 @@ public sealed class TraceSpec
         return new Trace
         {
             Name = name,
-            Kind = field != null ? TraceKind.FieldWrite : at == "exit" ? TraceKind.MethodExit : TraceKind.MethodEnter,
+            Local = local,
+            Kind = field != null ? TraceKind.FieldWrite : local != null ? TraceKind.LocalWrite : at == "exit" ? TraceKind.MethodExit : TraceKind.MethodEnter,
             Target = (field ?? method)!,
             Captures = captures,
             Source = $"{source}:{node.Start.Line}",
