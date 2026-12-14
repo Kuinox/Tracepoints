@@ -1,0 +1,13 @@
+assembly: SimDemo
+traces:
+  started:
+    method: World.Run
+    capture: [steps]
+  running_total:
+    method: World.Run
+    local: xSum
+    capture: [steps]
+  finished:
+    method: World.Run
+    at: exit
+    capture: { moves: return.Moves, total: return.XSum }

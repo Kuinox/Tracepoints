@@ -8,9 +8,9 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>tp</ToolCommandName>
     <PackageId>Tracepoints.Cli</PackageId>
-    <Version>0.1.0-preview.1</Version>
+    <Version>0.1.0-preview.2</Version>
     <Authors>Kuinox</Authors>
-    <Description>Capture .NET field writes and method calls as Parquet, JSON or OpenTelemetry logs without editing application source.</Description>
+    <Description>Capture .NET method calls, arguments, local assignments, return values and field writes as Parquet, JSON or OpenTelemetry logs without editing application source.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <RootNamespace>Tracepoints</RootNamespace>

@@ -3,14 +3,14 @@ using Mono.Cecil.Cil;
 
 namespace Tracepoints;
 
-public enum SiteKind { FieldWrite, Enter, Exit }
+public enum SiteKind { FieldWrite, Enter, Exit, LocalWrite }
 
 /// <summary>A place in a method where probes are inserted.</summary>
 public sealed class Site
 {
     public required SiteKind Kind { get; init; }
     public required MethodDefinition Method { get; init; }
-    /// <summary>The stfld / stsfld, for field writes.</summary>
+    /// <summary>The original field or local store.</summary>
     public Instruction? Instr { get; init; }
     public FieldReference? Field { get; init; }
     public bool StaticField { get; init; }
@@ -21,13 +21,13 @@ public sealed class Site
 
     public string Describe() => Kind switch
     {
-        SiteKind.FieldWrite => $"{Method.DeclaringType.Name}::{Method.Name} IL_{Instr!.Offset:x4}",
+        SiteKind.FieldWrite or SiteKind.LocalWrite => $"{Method.DeclaringType.Name}::{Method.Name} IL_{Instr!.Offset:x4}",
         SiteKind.Enter => $"{Method.DeclaringType.Name}::{Method.Name} enter",
         _ => $"{Method.DeclaringType.Name}::{Method.Name} exit",
     };
 
     /// <summary>Key used to group probes inserted at the same place.</summary>
-    public object Key => Kind == SiteKind.FieldWrite ? Instr! : (Method, Kind);
+    public object Key => Instr != null ? Instr : (Method, Kind);
 }
 
 public enum RootKind { Value, Owner, This, Return, Arg, Static }
@@ -109,7 +109,7 @@ public static class ExprCompiler
         if (site != null && !segs[0].IsCall)
         {
             string first = segs[0].Name;
-            if (first == "value" && site.Kind == SiteKind.FieldWrite)
+            if (first == "value" && site.Kind is SiteKind.FieldWrite or SiteKind.LocalWrite)
             {
                 plan.Root = RootKind.Value; cur = site.ValueType!; mayBeNull = !IsValueType(cur); resolved = true;
             }

@@ -6,7 +6,7 @@ tp - trace values out of a .NET program by rewriting its IL
   tp run    --spec spec.yaml <app.dll> [-- app arguments...]
         trace a temporary copy; defaults to JSON on stderr
   tp find   <app-dir|dll> <pattern> [--assembly Name]...
-        search fields / properties / methods; prints what to write in a spec
+        search fields, properties, methods and named locals (locals require symbols)
   tp check  --spec spec.yaml <app-dir>
         resolve the spec against the app, write nothing
   tp weave  --spec spec.yaml --app <app-dir> --out <dir>

@@ -21,7 +21,7 @@ public static class Find
             targets = Directory.EnumerateFiles(dir, "*.dll").Select(Path.GetFileNameWithoutExtension)
                 .Where(n => n != null && !n.StartsWith("System.") && !n.StartsWith("Microsoft.") && n != "Tracepoints.Runtime").ToList()!;
         }
-        using var ws = Workspace.Open(dir, targets, readSymbols: false);
+        using var ws = Workspace.Open(dir, targets);
 
         // Count writes per field once.
         var writes = new Dictionary<FieldDefinition, (int Stores, int Addr)>();
@@ -65,11 +65,14 @@ public static class Find
                 }
                 foreach (var m in t.Methods)
                 {
-                    if (m.IsGetter || m.IsSetter || m.Name.StartsWith('<') || !(typeHit || Match(m.Name))) continue;
+                    if (m.IsGetter || m.IsSetter || m.Name.StartsWith('<')) continue;
+                    var locals = m.HasBody && module.HasSymbols ? LocalWrites.Names(m).ToArray() : [];
+                    if (!(typeHit || Match(m.Name) || Match($"{typeName}.{m.Name}") || locals.Any(Match))) continue;
                     int overloads = t.Methods.Count(o => o.Name == m.Name);
                     string sig = Binder.Signature(m);
                     string target = overloads > 1 ? $"{typeName}.{m.Name}({string.Join(", ", m.Parameters.Select(p => TypeIndex.Normalize(p.ParameterType.Name)))})" : $"{typeName}.{m.Name}";
                     lines.Add($"    method {ShortType(m.ReturnType)} {sig}   -> method: {target}");
+                    if (locals.Length != 0) lines.Add($"           locals: {string.Join(", ", locals)}");
                 }
                 if (lines.Count == 0) continue;
                 log.WriteLine($"{typeName}  [{module.Assembly.Name.Name}]");

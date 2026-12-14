@@ -53,6 +53,41 @@ run('check', '--specc', 'samples/position.yaml', app.parent, expected=2)
 assert hashlib.sha256(app.read_bytes()).digest() == original
 print('  pass  installed tool: run, argument forwarding, original DLL, diagnostic exits')
 
+# One call, two distinct stloc instructions (initialization + loop), one return.
+methods = ['run', '--spec', 'samples/methods.yaml', app, '--', '3']
+assert 'xSum' in run('find', app.parent, 'xSum').stdout
+run('check', '--spec', 'samples/methods.yaml', app.parent)
+result = run(*methods, TP_SINK='console,parquet', TP_OUT=str(root / 'locals'))
+points = [json.loads(line) for line in result.stderr.splitlines() if line.startswith('{')]
+assert [p['trace'] for p in points] == ['started'] + ['running_total'] * 4 + ['finished']
+assert points[0]['captures'] == {'steps': 3}
+total = 0
+for i, point in enumerate(points[1:-1]):
+    if i:
+        total += events[i-1]['captures']['value']
+    assert point['captures'] == {'steps': 3, 'value': total}
+assert points[-1]['captures'] == {'moves': 3, 'total': total}
+assert pq.read_table(next((root / 'locals').glob('run-*/running_total'))).num_rows == 4
+spec = root / 'locals.yaml'
+spec.write_text('''assembly: SimDemo
+traces:
+  hit: {method: World.Run}
+  body: {method: World.Run, local: body, capture: {name: value.Name}}
+''')
+run('weave', '--spec', spec, '--app', app.parent, '--out', root / 'local-app')
+run_dir = root / 'local-data'
+subprocess.run(['dotnet', root / 'local-app' / app.name, '3'], check=True, capture_output=True,
+               env={**os.environ, 'TP_SINK': 'parquet', 'TP_OUT': str(run_dir)})
+assert pq.read_table(next(run_dir.glob('run-*/hit'))).to_pylist() == [{'seq': 1, 'thread': 1}]
+assert pq.read_table(next(run_dir.glob('run-*/body')))['name'].to_pylist() == ['alpha', 'beta', 'alpha']
+spec.write_text('assembly: SimDemo\ntraces:\n  bad: {method: World.Run, local: missing}\n')
+assert 'xSum' in run('check', '--spec', spec, app.parent, expected=2).stdout
+no_symbols = root / 'no-symbols'
+no_symbols.mkdir()
+(no_symbols / app.name).write_bytes(app.read_bytes())
+assert 'portable PDB' in run('check', '--spec', 'samples/methods.yaml', no_symbols, expected=2).stdout
+print('  pass  method entry, arguments, local stores, member paths, result, missing symbols')
+
 with HTTPServer(('127.0.0.1', 0), Receiver) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     endpoint = f'http://127.0.0.1:{server.server_port}'

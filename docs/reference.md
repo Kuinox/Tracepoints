@@ -21,6 +21,7 @@ A spec lists **traces**. Each trace has a name, a **target**, and **captures**.
 | `field: Type.field` | after every store to the field (`stfld` / `stsfld`), in every method of the rewritten assemblies | `value` (the new value, always captured), `this` (the object whose field was written), parameters of the writing method, statics |
 | `field: Type.AutoProperty` | the same, on the compiler-generated backing field | same |
 | `method: Type.Method` (`at: enter`, the default) | on entry, before the first instruction | parameters, `this`, statics |
+| `method: Type.Method` with `local: name` | after each direct assignment to that local | `value` (new local value), parameters, `this`, statics |
 | `method: Type.Method` with `at: exit` | before every `ret` | `return`, parameters, `this`, statics |
 
 - **Context** entries are static paths (a clock, a step counter...) added to every record.
@@ -60,6 +61,7 @@ traces:
 ```csharp
 var spec = new TraceSpec("SimDemo")
     .WithContext("step", "SimClock.Step")
+    .OnLocalWrite("running_total", "World.Run", "xSum", ("steps", "steps"))
     .OnFieldWrite("position", "Body._x", ("body", "Name"))
     .OnEnter("contact", "Tracker.OnContact", ("count", "contact.Count"), ("material", "contact.Material"))
     .OnExit("deviation", "Tracker.Observe", ("x", "x"), ("deviation", "return"));
@@ -233,7 +235,8 @@ Settings, read from environment variables by the traced program:
 
 - Only real stores to a field are seen. Writes through an address (`ref`, `Interlocked`,
   `Unsafe`) and through reflection are not; `check` reports the first kind.
-- No capture of locals yet (possible with the PDB), no conditions or sampling.
+- Named locals require a matching portable PDB (external or embedded). `local:` is a trigger, not a way to read arbitrary locals at method entry or exit. It records direct `stloc` instructions within the local's debug scope, including initialization. Indirect updates, compiler-eliminated or hoisted variables, and ambiguous names across scopes are not supported. Use `tp find` to discover names and `tp check` to verify the spec. See [the method example](../samples/methods.yaml).
+- No conditions or sampling.
 - Paths can't step through members of a generic type parameter `T`. A captured `T` is recorded
   as text.
 - The target must run on .NET 10 (Plank requires it). The woven copy loses its ReadyToRun code
